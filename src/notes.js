@@ -1,3 +1,4 @@
+import { readTextareaSelection, restoreTextareaSelection } from './editor-selection.js';
 import { compareNotes, createNoteList } from './note-list.js';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -302,129 +303,6 @@ function filenameFor(note) {
   return `${base}.${formatOf(note) === 'latex' ? 'tex' : 'md'}`;
 }
 
-function attachCursor(view, getCM) {
-  const context = vimTrail.getContext('2d');
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let target = null;
-  let position = null;
-  let frame = 0;
-  let lastFrame = 0;
-  let color = getTheme().colors.cursor;
-  let width = 0;
-  let height = 0;
-
-  function hide() {
-    if (frame) cancelAnimationFrame(frame);
-    frame = 0;
-    target = null;
-    position = null;
-    vimShell.classList.remove('smooth-cursor-active');
-    context.clearRect(0, 0, width, height);
-  }
-
-  function draw() {
-    context.clearRect(0, 0, width, height);
-    const headX = position.x + position.width / 2;
-    const headY = position.y + position.height / 2;
-    const channels = [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16)).join(', ');
-    if (Math.hypot(headX - position.tailX, headY - position.tailY) > 2) {
-      const gradient = context.createLinearGradient(position.tailX, position.tailY, headX, headY);
-      gradient.addColorStop(0, `rgba(${channels}, 0)`);
-      gradient.addColorStop(1, `rgba(${channels}, 0.28)`);
-      context.strokeStyle = gradient;
-      context.lineWidth = Math.max(3, position.width);
-      context.beginPath();
-      context.moveTo(position.tailX, position.tailY);
-      context.lineTo(headX, headY);
-      context.stroke();
-    }
-    if (position.insertMode) {
-      context.fillStyle = color;
-      context.fillRect(position.x, position.y, 2, position.height);
-    } else {
-      context.fillStyle = `rgba(${channels}, 0.28)`;
-      context.fillRect(position.x, position.y, position.width, position.height);
-      context.strokeStyle = color;
-      context.lineWidth = 1;
-      context.strokeRect(position.x + 0.5, position.y + 0.5, position.width - 1, position.height - 1);
-    }
-  }
-
-  function animate(time) {
-    frame = 0;
-    if (!target || !position) return;
-    const elapsed = lastFrame ? Math.min(time - lastFrame, 48) : 16.7;
-    lastFrame = time;
-    const headEase = 1 - Math.exp(-elapsed / 52);
-    const tailEase = 1 - Math.exp(-elapsed / 86);
-    for (const key of ['x', 'y', 'width', 'height']) position[key] += (target[key] - position[key]) * headEase;
-    position.tailX += (position.x + position.width / 2 - position.tailX) * tailEase;
-    position.tailY += (position.y + position.height / 2 - position.tailY) * tailEase;
-    position.insertMode = target.insertMode;
-    draw();
-    if (Math.hypot(target.x - position.x, target.y - position.y) > 0.15
-      || Math.hypot(position.x + position.width / 2 - position.tailX, position.y + position.height / 2 - position.tailY) > 0.3
-      || Math.abs(target.width - position.width) > 0.15 || Math.abs(target.height - position.height) > 0.15) {
-      frame = requestAnimationFrame(animate);
-    }
-  }
-
-  function update(snap = false) {
-    if (!view.hasFocus || reducedMotion.matches) { hide(); return; }
-    const caret = view.coordsAtPos(view.state.selection.main.head);
-    if (!caret) return;
-    const bounds = vimTrail.getBoundingClientRect();
-    if (!bounds.width || !bounds.height) return;
-    const ratio = Math.min(window.devicePixelRatio || 1, 3);
-    const canvasWidth = Math.max(1, Math.round(bounds.width * ratio));
-    const canvasHeight = Math.max(1, Math.round(bounds.height * ratio));
-    if (vimTrail.width !== canvasWidth || vimTrail.height !== canvasHeight) {
-      vimTrail.width = canvasWidth;
-      vimTrail.height = canvasHeight;
-    }
-    context.setTransform(vimTrail.width / bounds.width, 0, 0, vimTrail.height / bounds.height, 0, 0);
-    width = bounds.width;
-    height = bounds.height;
-    const insertMode = Boolean(getCM(view)?.state.vim?.insertMode);
-    const next = {
-      x: caret.left - bounds.left,
-      y: caret.top - bounds.top,
-      width: insertMode ? 2 : Math.max(7, view.defaultCharacterWidth),
-      height: Math.max(12, caret.bottom - caret.top),
-      insertMode,
-    };
-    if (!position || snap || Math.hypot(next.x - position.x, next.y - position.y) > 260) {
-      position = { ...next, tailX: next.x + next.width / 2, tailY: next.y + next.height / 2 };
-    }
-    target = next;
-    vimShell.classList.add('smooth-cursor-active');
-    if (!frame) frame = requestAnimationFrame(animate);
-  }
-
-  const observer = new ResizeObserver(() => update(true));
-  observer.observe(vimShell);
-  const focusIn = () => requestAnimationFrame(() => update(true));
-  view.dom.addEventListener('focusin', focusIn);
-  view.dom.addEventListener('focusout', hide);
-  view.scrollDOM.addEventListener('scroll', focusIn, { passive: true });
-  reducedMotion.addEventListener('change', focusIn);
-  getCM(view)?.on('vim-mode-change', focusIn);
-  requestAnimationFrame(() => update(true));
-  return {
-    update,
-    setColor(value) { color = value; update(true); },
-    destroy() {
-      observer.disconnect();
-      view.dom.removeEventListener('focusin', focusIn);
-      view.dom.removeEventListener('focusout', hide);
-      view.scrollDOM.removeEventListener('scroll', focusIn);
-      reducedMotion.removeEventListener('change', focusIn);
-      getCM(view)?.off('vim-mode-change', focusIn);
-      hide();
-    },
-  };
-}
-
 async function startVim() {
   vimToggle.disabled = true;
   vimToggle.textContent = 'Loading Vim…';
@@ -432,9 +310,12 @@ async function startVim() {
     vimModules ??= Promise.all([
       import('codemirror'), import('@replit/codemirror-vim'), import('@codemirror/lang-markdown'),
       import('@codemirror/language'), import('@lezer/highlight'), import('@codemirror/state'),
-      import('@codemirror/legacy-modes/mode/stex'),
+      import('@codemirror/legacy-modes/mode/stex'), import('./vim-cursor.js'),
     ]);
-    const [{ basicSetup, EditorView }, { getCM, vim }, { markdown }, { HighlightStyle, syntaxHighlighting, StreamLanguage }, { tags }, { Compartment }, { stex }] = await vimModules;
+    const [
+      { basicSetup, EditorView }, { getCM, vim }, { markdown }, { HighlightStyle, syntaxHighlighting, StreamLanguage },
+      { tags }, { Compartment }, { stex }, { attachCursorTrail },
+    ] = await vimModules;
     vimCompartment = new Compartment();
     vimHighlighting = (theme) => syntaxHighlighting(HighlightStyle.define([
       { tag: tags.heading, color: theme.colors.command, fontWeight: 'bold' },
@@ -451,7 +332,7 @@ async function startVim() {
     ]));
     vimView = new EditorView({
       doc: bodyInput.value,
-      selection: { anchor: bodyInput.selectionStart },
+      selection: readTextareaSelection(bodyInput),
       extensions: [
         vim({ status: true }), basicSetup,
         formatOf(activeNote()) === 'latex' ? StreamLanguage.define(stex) : markdown(),
@@ -463,7 +344,7 @@ async function startVim() {
             const note = activeNote();
             if (note) { note.body = update.state.doc.toString(); markEdited(); schedulePreview(); }
           }
-          if (update.selectionSet || update.docChanged) requestAnimationFrame(() => cursor?.update());
+          if (update.selectionSet || update.docChanged) cursor?.update();
         }),
       ],
       parent: vimMount,
@@ -472,14 +353,19 @@ async function startVim() {
     bodyInput.hidden = true;
     vimToggle.setAttribute('aria-pressed', 'true');
     vimToggle.textContent = 'Vim mode: on';
-    cursor = attachCursor(vimView, getCM);
+    cursor = attachCursorTrail({
+      view: vimView, cm: getCM(vimView), shell: vimShell, canvas: vimTrail, color: getTheme().colors.cursor,
+    });
     vimView.focus();
   } catch {
     vimModules = null;
+    cursor?.destroy();
+    cursor = null;
     vimView?.destroy();
     vimView = null;
     vimShell.hidden = true;
     bodyInput.hidden = false;
+    vimToggle.setAttribute('aria-pressed', 'false');
     vimToggle.textContent = 'Vim mode: off';
     setSaveState('Vim mode could not load. Your note is still available.', 'error');
   } finally {
@@ -490,8 +376,7 @@ async function startVim() {
 function stopVim() {
   if (!vimView) return;
   bodyInput.value = vimView.state.doc.toString();
-  const position = vimView.state.selection.main.head;
-  bodyInput.setSelectionRange(position, position);
+  restoreTextareaSelection(bodyInput, vimView.state.selection.main);
   cursor?.destroy();
   cursor = null;
   vimView.destroy();

@@ -1,3 +1,4 @@
+import { readTextareaSelection, restoreTextareaSelection } from './editor-selection.js';
 import * as themeTools from './site-theme.js';
 import { makeBellCurve, makeBellCurveLatex } from './bell-curve.js';
 import './style.css';
@@ -43,23 +44,11 @@ let renderedOutput = null;
 let renderedSize = null;
 let exporting = false;
 let vimView = null;
-let getVimCM;
+let cursor;
 let vimModules;
 let vimThemeTools;
 let themeCompartment;
 let selectedTheme = 'default';
-let cursorColor = '#e0e2ea';
-let cursorWash = 'rgba(224, 226, 234, 0.28)';
-let cursorClear = 'rgba(224, 226, 234, 0)';
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-const trailContext = vimTrail.getContext('2d');
-let cursorTarget = null;
-let cursorPosition = null;
-let cursorFrame = 0;
-let lastCursorFrame = 0;
-let cursorCanvasWidth = 0;
-let cursorCanvasHeight = 0;
-let cursorResizeObserver = null;
 
 function getSource() {
   return vimView ? vimView.state.doc.toString() : input.value;
@@ -211,129 +200,15 @@ function scheduleRender() {
   renderTimer = setTimeout(() => renderMath(sequence), 220);
 }
 
-function sizeCursorCanvas() {
-  const bounds = vimTrail.getBoundingClientRect();
-  const ratio = Math.min(window.devicePixelRatio || 1, 3);
-  const width = Math.max(1, Math.round(bounds.width * ratio));
-  const height = Math.max(1, Math.round(bounds.height * ratio));
-  if (vimTrail.width !== width || vimTrail.height !== height) {
-    vimTrail.width = width;
-    vimTrail.height = height;
-  }
-  cursorCanvasWidth = bounds.width;
-  cursorCanvasHeight = bounds.height;
-  trailContext.setTransform(width / bounds.width, 0, 0, height / bounds.height, 0, 0);
-  return bounds;
-}
-
-function hideSmoothCursor() {
-  if (cursorFrame) cancelAnimationFrame(cursorFrame);
-  cursorFrame = 0;
-  lastCursorFrame = 0;
-  cursorTarget = null;
-  cursorPosition = null;
-  vimShell.classList.remove('smooth-cursor-active');
-  trailContext?.clearRect(0, 0, cursorCanvasWidth, cursorCanvasHeight);
-}
-
-function setCursorColor(hex) {
-  cursorColor = hex;
-  const channels = [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
-  cursorWash = `rgba(${channels.join(', ')}, 0.28)`;
-  cursorClear = `rgba(${channels.join(', ')}, 0)`;
-}
-
-function drawSmoothCursor() {
-  const cursor = cursorPosition;
-  trailContext.clearRect(0, 0, cursorCanvasWidth, cursorCanvasHeight);
-  const headX = cursor.x + cursor.width / 2;
-  const headY = cursor.y + cursor.height / 2;
-  const length = Math.hypot(headX - cursor.tailX, headY - cursor.tailY);
-  if (length > 2) {
-    const gradient = trailContext.createLinearGradient(cursor.tailX, cursor.tailY, headX, headY);
-    gradient.addColorStop(0, cursorClear);
-    gradient.addColorStop(1, cursorWash);
-    trailContext.strokeStyle = gradient;
-    trailContext.lineWidth = Math.max(3, cursor.width);
-    trailContext.beginPath();
-    trailContext.moveTo(cursor.tailX, cursor.tailY);
-    trailContext.lineTo(headX, headY);
-    trailContext.stroke();
-  }
-  if (cursor.insertMode) {
-    trailContext.fillStyle = cursorColor;
-    trailContext.fillRect(cursor.x, cursor.y, 2, cursor.height);
-  } else {
-    trailContext.fillStyle = cursorWash;
-    trailContext.fillRect(cursor.x, cursor.y, cursor.width, cursor.height);
-    trailContext.strokeStyle = cursorColor;
-    trailContext.lineWidth = 1;
-    trailContext.strokeRect(cursor.x + 0.5, cursor.y + 0.5, cursor.width - 1, cursor.height - 1);
-  }
-}
-
-function animateSmoothCursor(time) {
-  cursorFrame = 0;
-  if (!cursorTarget || !cursorPosition) return;
-  const elapsed = lastCursorFrame ? Math.min(time - lastCursorFrame, 48) : 16.7;
-  lastCursorFrame = time;
-  const headEase = 1 - Math.exp(-elapsed / 52);
-  const tailEase = 1 - Math.exp(-elapsed / 86);
-  for (const key of ['x', 'y', 'width', 'height']) {
-    cursorPosition[key] += (cursorTarget[key] - cursorPosition[key]) * headEase;
-  }
-  cursorPosition.tailX += (cursorPosition.x + cursorPosition.width / 2 - cursorPosition.tailX) * tailEase;
-  cursorPosition.tailY += (cursorPosition.y + cursorPosition.height / 2 - cursorPosition.tailY) * tailEase;
-  cursorPosition.insertMode = cursorTarget.insertMode;
-  drawSmoothCursor();
-
-  const headGap = Math.hypot(cursorTarget.x - cursorPosition.x, cursorTarget.y - cursorPosition.y);
-  const tailGap = Math.hypot(cursorPosition.x + cursorPosition.width / 2 - cursorPosition.tailX,
-    cursorPosition.y + cursorPosition.height / 2 - cursorPosition.tailY);
-  if (headGap > 0.15 || tailGap > 0.3
-    || Math.abs(cursorTarget.width - cursorPosition.width) > 0.15
-    || Math.abs(cursorTarget.height - cursorPosition.height) > 0.15) {
-    cursorFrame = requestAnimationFrame(animateSmoothCursor);
-  }
-}
-
-function updateCursorTarget(view, snap = false) {
-  if (!trailContext || !view || view !== vimView || !view.hasFocus || reducedMotion.matches) {
-    hideSmoothCursor();
-    return;
-  }
-  const caret = view.coordsAtPos(view.state.selection.main.head);
-  if (!caret) return;
-  const canvas = sizeCursorCanvas();
-  const insertMode = Boolean(getVimCM(view)?.state.vim?.insertMode);
-  const target = {
-    x: caret.left - canvas.left,
-    y: caret.top - canvas.top,
-    width: insertMode ? 2 : Math.max(7, view.defaultCharacterWidth),
-    height: Math.max(12, caret.bottom - caret.top),
-    insertMode,
-  };
-  const jump = cursorPosition ? Math.hypot(target.x - cursorPosition.x, target.y - cursorPosition.y) : 0;
-  if (!cursorPosition || snap || jump > 260) {
-    cursorPosition = { ...target, tailX: target.x + target.width / 2, tailY: target.y + target.height / 2 };
-  }
-  cursorTarget = target;
-  vimShell.classList.add('smooth-cursor-active');
-  if (!cursorFrame) cursorFrame = requestAnimationFrame(animateSmoothCursor);
-}
-
-reducedMotion.addEventListener('change', () => updateCursorTarget(vimView, true));
-
 function useTheme(name, persist = false) {
   const theme = themeTools.getTheme(name);
   selectedTheme = theme.name;
   themeSelect.value = theme.name;
   themeTools.applyTheme(document.documentElement, theme);
   document.querySelector('meta[name="theme-color"]').content = theme.site.page;
-  setCursorColor(theme.colors.cursor);
+  cursor?.setColor(theme.colors.cursor);
   if (vimView) {
     vimView.dispatch({ effects: themeCompartment.reconfigure(vimThemeTools.themeHighlighting(theme)) });
-    updateCursorTarget(vimView, true);
   }
   notesApp?.onTheme(theme);
   if (persist) {
@@ -351,13 +226,10 @@ themeSelect.addEventListener('change', () => {
 
 async function toggleVimMode() {
   if (vimView) {
-    const selection = vimView.state.selection.main;
     input.value = vimView.state.doc.toString();
-    input.setSelectionRange(selection.from, selection.to,
-      selection.anchor > selection.head ? 'backward' : 'forward');
-    cursorResizeObserver?.disconnect();
-    cursorResizeObserver = null;
-    hideSmoothCursor();
+    restoreTextareaSelection(input, vimView.state.selection.main);
+    cursor?.destroy();
+    cursor = null;
     vimView.destroy();
     vimView = null;
     vimShell.hidden = true;
@@ -372,18 +244,14 @@ async function toggleVimMode() {
   vimToggle.disabled = true;
   vimToggle.textContent = 'Loading Vim…';
   try {
-    vimModules ??= Promise.all([import('codemirror'), import('@replit/codemirror-vim'), import('./vim-theme.js')]);
-    const [{ basicSetup, EditorView }, { getCM, vim }, loadedVimThemeTools] = await vimModules;
-    getVimCM = getCM;
+    vimModules ??= Promise.all([
+      import('codemirror'), import('@replit/codemirror-vim'), import('./vim-theme.js'), import('./vim-cursor.js'),
+    ]);
+    const [{ basicSetup, EditorView }, { getCM, vim }, loadedVimThemeTools, { attachCursorTrail }] = await vimModules;
     vimThemeTools = loadedVimThemeTools;
     const theme = themeTools.getTheme(selectedTheme);
-    setCursorColor(theme.colors.cursor);
     themeCompartment = new vimThemeTools.Compartment();
-    const backward = input.selectionDirection === 'backward';
-    const selection = {
-      anchor: backward ? input.selectionEnd : input.selectionStart,
-      head: backward ? input.selectionStart : input.selectionEnd,
-    };
+    const selection = readTextareaSelection(input);
     vimShell.hidden = false;
     input.hidden = true;
     vimHelp.hidden = false;
@@ -402,36 +270,27 @@ async function toggleVimMode() {
         }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) scheduleRender();
-          if (update.selectionSet || update.docChanged) {
-            requestAnimationFrame(() => updateCursorTarget(update.view));
-          }
+          if (update.selectionSet || update.docChanged) cursor?.update();
         }),
       ],
       parent: vimMount,
     });
-    const view = vimView;
-    cursorResizeObserver = new ResizeObserver(() => updateCursorTarget(view, true));
-    cursorResizeObserver.observe(vimShell);
-    view.scrollDOM.addEventListener('scroll', () => updateCursorTarget(view, true), { passive: true });
-    view.dom.addEventListener('focusin', () => requestAnimationFrame(() => updateCursorTarget(view, true)));
-    view.dom.addEventListener('focusout', hideSmoothCursor);
-    getCM(view)?.on('vim-mode-change', () => {
-      requestAnimationFrame(() => updateCursorTarget(view));
+    cursor = attachCursorTrail({
+      view: vimView, cm: getCM(vimView), shell: vimShell, canvas: vimTrail, color: theme.colors.cursor,
     });
     vimToggle.setAttribute('aria-pressed', 'true');
     vimToggle.textContent = 'Vim mode: on';
-    view.focus();
-    requestAnimationFrame(() => updateCursorTarget(view, true));
+    vimView.focus();
   } catch {
     vimModules = null;
-    cursorResizeObserver?.disconnect();
-    cursorResizeObserver = null;
-    hideSmoothCursor();
+    cursor?.destroy();
+    cursor = null;
     vimView?.destroy();
     vimView = null;
     vimShell.hidden = true;
     vimHelp.hidden = true;
     input.hidden = false;
+    vimToggle.setAttribute('aria-pressed', 'false');
     vimToggle.textContent = 'Vim mode: off';
     updateStatus('Vim mode could not load. Check your connection and try again.', 'error');
   } finally {
