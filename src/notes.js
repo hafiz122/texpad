@@ -1,3 +1,4 @@
+import { compareNotes, createNoteList } from './note-list.js';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { openDB } from 'idb';
@@ -70,7 +71,7 @@ function setEditorWidth(percent, persist = false) {
 function activeNote() { return notes.get(activeId); }
 function formatOf(note) { return note?.format === 'latex' ? 'latex' : 'markdown'; }
 function titleOf(note) { return note.title.trim() || 'Untitled note'; }
-function sortedNotes() { return [...notes.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title)); }
+function sortedNotes() { return [...notes.values()].sort(compareNotes); }
 
 function setSaveState(message, kind = 'ready') {
   saveState.textContent = message;
@@ -87,40 +88,10 @@ function rememberActive() {
   try { window.localStorage.setItem('texpad.lastNote', activeId || ''); } catch { /* Browser storage may be disabled. */ }
 }
 
+const noteList = createNoteList(list, picker, search, titleOf);
+
 function renderNoteList() {
-  const term = search.value.trim().toLowerCase();
-  const filtered = sortedNotes().filter((note) =>
-    !term || note.title.toLowerCase().includes(term) || note.body.toLowerCase().includes(term));
-  list.replaceChildren();
-  if (!filtered.length) {
-    const item = document.createElement('li');
-    item.className = 'notes-list-empty';
-    item.textContent = notes.size ? 'No matching notes.' : 'No notes yet.';
-    list.append(item);
-  }
-  for (const note of filtered) {
-    const item = document.createElement('li');
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.noteId = note.id;
-    if (note.id === activeId) button.setAttribute('aria-current', 'true');
-    const title = document.createElement('strong');
-    title.textContent = titleOf(note);
-    const date = document.createElement('small');
-    date.textContent = new Date(note.updatedAt).toLocaleDateString();
-    button.append(title, date);
-    item.append(button);
-    list.append(item);
-  }
-  picker.replaceChildren();
-  for (const note of sortedNotes()) {
-    const option = document.createElement('option');
-    option.value = note.id;
-    option.textContent = titleOf(note);
-    picker.append(option);
-  }
-  picker.value = activeId || '';
-  picker.disabled = !notes.size;
+  noteList.refresh(notes, activeId);
 }
 
 function markEdited() {
@@ -130,7 +101,7 @@ function markEdited() {
   note.updatedAt = Date.now();
   revision += 1;
   setSaveState(database ? 'Saving…' : 'Not saved — download the source file to keep this note.', database ? 'loading' : 'error');
-  renderNoteList();
+  noteList.update(note);
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => saveRecord(note), 500);
 }
