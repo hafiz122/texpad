@@ -1,8 +1,8 @@
-import { readTextareaSelection, restoreTextareaSelection } from './editor-selection.js';
 import { compareNotes, createNoteList } from './note-list.js';
+import { readTextareaSelection, restoreTextareaSelection } from './editor-selection.js';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { openDB } from 'idb';
+import { createNoteSaves, noteDatabase } from './note-saves.js';
 import { noteTemplates, templateFor } from './latex-templates.js';
 import { makeBellCurveLatex } from './bell-curve.js';
 import bellCurvePackage from './texpadbellcurve.sty?raw';
@@ -20,6 +20,7 @@ const pdfPreview = element('notes-pdf-viewer');
 const compileError = element('notes-compile-error');
 const previewState = element('notes-preview-state');
 const saveState = element('notes-save-state');
+const retrySave = element('notes-save-retry');
 const storageWarning = element('notes-storage-warning');
 const fileInput = element('notes-file');
 const printArea = element('notes-print');
@@ -35,13 +36,11 @@ const printButton = element('notes-print-button');
 const splitGrid = document.querySelector('.notes-editor-preview');
 const divider = element('notes-divider');
 
-let database;
-let storageError = false;
-let notes = new Map();
+const database = noteDatabase();
+const recoveredNotes = new WeakSet();
+const notes = new Map();
+const saves = createNoteSaves(database, { onStatus: displaySaveStatus, onRecovered: showRecovered });
 let activeId = null;
-let revision = 0;
-let saveTimer = 0;
-let saveChain = Promise.resolve();
 let renderTimer = 0;
 let renderSequence = 0;
 let vimView = null;
@@ -51,6 +50,7 @@ let vimHighlighting;
 let cursor;
 let getTheme;
 let pendingDeleteId = null;
+let deletingNote = false;
 let pdfBytes = null;
 let pdfViewer = null;
 let editorWidth = 50;
@@ -79,10 +79,27 @@ function setSaveState(message, kind = 'ready') {
   saveState.dataset.kind = kind;
 }
 
-function storageFailed() {
-  storageError = true;
-  storageWarning.hidden = false;
-  setSaveState('Not saved — download the source file to keep this note.', 'error');
+function displaySaveStatus(note) {
+  if (note.id !== activeId) return;
+  const status = saves.status(note);
+  retrySave.hidden = status !== 'failed';
+  if (status === 'failed') setSaveState('Save failed. Retry or download the source to keep your edits.', 'error');
+  else if (status === 'saving') setSaveState('Saving…', 'loading');
+  else setSaveState(recoveredNotes.has(note) ? 'Saved as a recovered copy.' : 'Saved');
+}
+
+function showRecovered(oldId, note, original) {
+  if (original) notes.set(oldId, original);
+  else notes.delete(oldId);
+  notes.set(note.id, note);
+  recoveredNotes.add(note);
+  if (activeId === oldId) {
+    activeId = note.id;
+    nameInput.value = note.title;
+    rememberActive();
+    schedulePreview();
+  }
+  renderNoteList();
 }
 
 function rememberActive() {
@@ -100,33 +117,12 @@ function markEdited() {
   if (!note) return;
   packageDownloadButton.hidden = formatOf(note) !== 'latex' || !/\\bellcurve\s*\{/.test(note.body);
   note.updatedAt = Date.now();
-  revision += 1;
-  setSaveState(database ? 'Saving…' : 'Not saved — download the source file to keep this note.', database ? 'loading' : 'error');
+  saves.edited(note);
   noteList.update(note);
-  clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => saveRecord(note), 500);
-}
-
-function saveRecord(note) {
-  if (!database) {
-    storageFailed();
-    return Promise.resolve();
-  }
-  const snapshot = { ...note };
-  const savedRevision = revision;
-  saveChain = saveChain.catch(() => {}).then(() => database.put('notes', snapshot));
-  return saveChain.then(() => {
-    storageError = false;
-    storageWarning.hidden = true;
-    if (snapshot.id === activeId && savedRevision === revision) setSaveState('Saved');
-  }).catch(() => storageFailed());
 }
 
 function saveCurrent() {
-  clearTimeout(saveTimer);
-  saveTimer = 0;
-  const note = activeNote();
-  return note ? saveRecord(note) : Promise.resolve();
+  return saves.flush(activeNote());
 }
 
 function escapeHtml(text) {
@@ -394,7 +390,6 @@ async function selectNote(id) {
   const wasVim = Boolean(vimView);
   if (wasVim) stopVim();
   activeId = id;
-  revision += 1;
   rememberActive();
   showActive();
   if (wasVim) await startVim();
@@ -425,7 +420,7 @@ function showActive() {
     element('notes-curve-button').hidden = !latex;
     preview.hidden = latex;
     bodyInput.setSelectionRange(0, 0);
-    setSaveState(database && !storageError ? 'Saved' : 'Not saved — download the source file to keep this note.', database && !storageError ? 'ready' : 'error');
+    displaySaveStatus(note);
     renderPreview();
   }
   renderNoteList();
@@ -439,10 +434,12 @@ async function createNote(title, body, format) {
   const note = { id: crypto.randomUUID(), title, body, format, createdAt: now, updatedAt: now };
   notes.set(note.id, note);
   activeId = note.id;
-  revision += 1;
+  saves.track(note, true);
+  saves.edited(note);
   rememberActive();
   showActive();
-  await saveRecord(note);
+  await saves.flush(note);
+  if (note !== activeNote()) return;
   if (wasVim) await startVim();
   else nameInput.focus();
 }
@@ -466,9 +463,10 @@ async function switchTemplate() {
   note.body = template.body;
   note.format = template.format;
   note.updatedAt = Date.now();
-  revision += 1;
+  saves.edited(note);
   showActive();
-  await saveRecord(note);
+  await saves.flush(note);
+  if (note !== activeNote()) return;
   if (wasVim) await startVim();
   else bodyInput.focus();
 }
@@ -528,18 +526,33 @@ function requestDelete() {
 
 async function deleteNote() {
   const note = notes.get(pendingDeleteId);
-  deleteDialog.close();
-  pendingDeleteId = null;
-  if (!note || note.id !== activeId) return;
-  await saveCurrent();
-  if (database) {
-    try { await database.delete('notes', note.id); }
-    catch { storageFailed(); return; }
+  if (deletingNote) return;
+  if (!note || note.id !== activeId) { deleteDialog.close(); return; }
+  deletingNote = true;
+  const confirm = element('notes-delete-confirm');
+  const cancel = element('notes-delete-cancel');
+  confirm.disabled = cancel.disabled = true;
+  const result = await saves.remove(note);
+  deletingNote = false;
+  confirm.disabled = cancel.disabled = false;
+  if (result.kind === 'changed') {
+    const wasVim = Boolean(vimView);
+    if (wasVim) stopVim();
+    showActive();
+    if (wasVim) await startVim();
+    element('notes-delete-message').textContent = `This note changed in another tab. Delete the updated “${titleOf(note)}”?`;
+    cancel.focus();
+    return;
   }
-  if (vimView) stopVim();
+  deleteDialog.close();
+  if (result.kind !== 'deleted') {
+    if (result.kind === 'failed') setSaveState('Delete failed. Your draft is still open.', 'error');
+    return;
+  }
   notes.delete(note.id);
+  if (note.id !== activeId) { renderNoteList(); return; }
+  if (vimView) stopVim();
   activeId = sortedNotes()[0]?.id || null;
-  revision += 1;
   rememberActive();
   showActive();
 }
@@ -590,6 +603,12 @@ function switchNoteTab(event) {
 
 export async function initNotes(options) {
   getTheme = options.getTheme;
+  try {
+    for (const note of await database.load()) {
+      saves.track(note);
+      notes.set(note.id, note);
+    }
+  } catch { storageWarning.hidden = false; }
   let savedWidth = 50;
   try { savedWidth = Number(window.localStorage.getItem('texpad.editorWidth')) || 50; } catch { /* Storage may be disabled. */ }
   setEditorWidth(savedWidth);
@@ -638,7 +657,9 @@ export async function initNotes(options) {
   element('notes-delete').addEventListener('click', requestDelete);
   element('notes-delete-cancel').addEventListener('click', () => deleteDialog.close());
   element('notes-delete-confirm').addEventListener('click', deleteNote);
+  deleteDialog.addEventListener('cancel', (event) => { if (deletingNote) event.preventDefault(); });
   deleteDialog.addEventListener('close', () => { pendingDeleteId = null; });
+  retrySave.addEventListener('click', () => saves.flush(activeNote(), true));
   nameInput.addEventListener('input', () => {
     const note = activeNote();
     if (note) { note.title = nameInput.value; markEdited(); }
@@ -685,12 +706,6 @@ export async function initNotes(options) {
   document.addEventListener('visibilitychange', () => { if (document.hidden) saveCurrent(); });
   window.addEventListener('pagehide', () => saveCurrent());
   window.addEventListener('afterprint', () => document.body.classList.remove('printing-note'));
-  try {
-    database = await openDB('texpad-notes', 1, {
-      upgrade(db) { db.createObjectStore('notes', { keyPath: 'id' }); },
-    });
-    notes = new Map((await database.getAll('notes')).map((note) => [note.id, note]));
-  } catch { storageFailed(); }
   let lastNote = null;
   try { lastNote = window.localStorage.getItem('texpad.lastNote'); } catch { /* Browser storage may be disabled. */ }
   activeId = notes.has(lastNote) ? lastNote : sortedNotes()[0]?.id || null;

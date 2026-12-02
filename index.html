@@ -152,7 +152,7 @@
             </label>
           </div>
           <p class="notes-intro">Choosing a template opens it now; edited drafts stay in the list. Saved on this device. Download your source file for a backup.</p>
-          <p id="notes-storage-warning" class="notes-storage-warning" role="alert" hidden>Browser storage is unavailable. Your work will last only until this page closes; download the source file to keep it.</p>
+          <p id="notes-storage-warning" class="notes-storage-warning" role="alert" hidden>Saved notes could not be loaded. Download any new drafts you need to keep.</p>
           <div class="notes-workspace">
             <aside class="notes-sidebar" aria-label="Your notes">
               <div class="notes-sidebar-actions">
@@ -236,6 +236,7 @@
                 <div class="notes-footer">
                   <span id="notes-save-state" role="status" aria-live="polite">Saved</span>
                   <div class="notes-actions">
+                    <button id="notes-save-retry" class="classic-button" type="button" hidden>Retry save</button>
                     <button id="notes-import" class="classic-button" type="button">Import .tex / .md</button>
                     <button id="notes-download" class="classic-button" type="button">Download source</button>
                     <button id="notes-package-download" class="classic-button" type="button" title="Save beside the .tex file to compile the bell curve outside Texpad" hidden>Download curve package</button>

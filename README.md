@@ -12,7 +12,7 @@ In a LaTeX note, **Add bell curve** inserts `\bellcurve{0}{1}` at the cursor (or
 
 On desktop, Texpad fills the browser window. Drag the divider between the source and preview to resize them, or focus it and use the arrow, Home, and End keys. The split is remembered in this browser. On phones, use the Edit and Preview tabs.
 
-Choose **Blank Markdown** for the earlier Markdown editor. It supports `$...$` inline math and `$$...$$` display math, `.md` import/export, and **Print / Save PDF** through the browser print dialog. The Markdown preview and print layout use Latin Modern Roman, a Computer Modern variant; MathJax uses New Computer Modern for math. All notes autosave in this browser's IndexedDB. Notes do not sync between devices, and clearing site data can erase local drafts, so download source files for backups.
+Choose **Blank Markdown** for the earlier Markdown editor. It supports `$...$` inline math and `$$...$$` display math, `.md` import/export, and **Print / Save PDF** through the browser print dialog. The Markdown preview and print layout use Latin Modern Roman, a Computer Modern variant; MathJax uses New Computer Modern for math. All notes autosave in this browser's IndexedDB. If two tabs edit the same draft, Texpad keeps the first saved version and opens the other edit as a “(recovered)” copy. A failed save shows **Retry** and keeps the source available to download. Notes do not sync between devices, and clearing site data can erase local drafts, so download source files for backups.
 
 The equation and notes workspaces offer optional Vim editing with an animated cursor trail. Press `i` to insert text and `Esc` to return to normal mode. The trail is disabled when the device requests reduced motion.
 
@@ -32,6 +32,18 @@ npm run dev
 ```
 
 The Vite base path is `/texpad/` for GitHub Pages. Open the URL printed by Vite.
+
+## Test the production build
+
+```sh
+npm run check:themes
+npm test
+npm run build
+npx playwright install --only-shell chromium
+npm run test:browser
+```
+
+The browser tests start a local production preview at `/texpad/` and use a fresh browser context for each test.
 
 ## Publish
 
