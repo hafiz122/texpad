@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import * as themeTools from './site-theme.js';
 import { makeBellCurve, makeBellCurveLatex } from './bell-curve.js';
 import './style.css';
@@ -528,6 +527,7 @@ async function download(format, kind = 'equation') {
   try {
     const { canvas, logicalWidth, logicalHeight } = await rasterize(svg, size);
     if (format === 'pdf') {
+      const { jsPDF } = await import('jspdf');
       const pageWidth = logicalWidth * 0.75;
       const pageHeight = logicalHeight * 0.75;
       const pdf = new jsPDF({
