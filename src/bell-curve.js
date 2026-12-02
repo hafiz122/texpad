@@ -7,9 +7,9 @@ function validateParameters(mean, sigma) {
   }
 }
 
-function formatTick(value) {
+function formatTick(value, precision = 5) {
   if (Math.abs(value) < 1e-10) return '0';
-  return Number(value.toPrecision(5)).toString();
+  return Number(value.toPrecision(precision)).toString();
 }
 
 function validateBounds(lower, upper) {
@@ -41,6 +41,8 @@ export function makeBellCurve(mean, sigma, lower, upper) {
   validateBounds(lower, upper);
   const shaded = lower !== undefined;
   const area = shaded ? areaPercent(mean, sigma, lower, upper) : null;
+  const largestTick = Math.abs(mean) + 3 * sigma;
+  const tickPrecision = Math.max(5, 1 + Math.floor(Math.log10(largestTick)) - Math.floor(Math.log10(sigma)));
 
   const svg = document.createElementNS(svgNS, 'svg');
   svg.setAttribute('id', 'bell-curve-svg');
@@ -87,7 +89,7 @@ export function makeBellCurve(mean, sigma, lower, upper) {
     <path d="M ${left} ${baseline} H ${right}" stroke="#26312b" stroke-width="2"/>
     ${[-3, -2, -1, 0, 1, 2, 3].map((z) => `
       <path d="M ${x(z)} ${baseline} v 8" stroke="#26312b" stroke-width="2"/>
-      <text x="${x(z)}" y="350" text-anchor="middle" fill="#26312b" font-family="Arial, Helvetica, sans-serif" font-size="14">${formatTick(mean + z * sigma)}</text>
+      <text x="${x(z)}" y="350" text-anchor="middle" fill="#26312b" font-family="Arial, Helvetica, sans-serif" font-size="14">${formatTick(mean + z * sigma, tickPrecision)}</text>
     `).join('')}
     <text x="371" y="382" text-anchor="middle" fill="#4d5a53" font-family="Arial, Helvetica, sans-serif" font-size="14">Value</text>
     ${shaded ? `<text x="371" y="79" text-anchor="middle" fill="#315f8d" font-family="Arial, Helvetica, sans-serif" font-size="15">Area ≈ ${area}%</text>` : ''}
